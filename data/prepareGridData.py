@@ -136,19 +136,56 @@ def get_patch_pixels(csv_data, channel_ds, size=NUMBER_OF_PIXELS_PER_PATCH):
     return out
 
 
-def _valid_records(channel_ds, csv_data):
+# def _valid_records(channel_ds, csv_data):
     
-    """Parse records and keep those whose center lies inside the dataset's extent.
-    Returns (times, lats, lons) as aligned pandas Series."""
-    df = pd.DataFrame.from_dict(csv_data, orient="index")
+#     """Parse records and keep those whose center lies inside the dataset's extent.
+#     Returns (times, lats, lons) as aligned pandas Series."""
+#     df = pd.DataFrame.from_dict(csv_data, orient="index")
 
+#     times = pd.to_datetime(
+#         df["eventDate"].astype(str).str.split("/").str[0],
+#         errors="coerce",
+#         utc=True,
+#     ).dt.tz_localize(None)
+#     lats = pd.to_numeric(df["decimalLatitude"], errors="coerce")
+#     lons = pd.to_numeric(df["decimalLongitude"], errors="coerce")
+
+#     valid = (
+#         times.notna() & lats.notna() & lons.notna()
+#         & (lats >= float(channel_ds["latitude"].min()))
+#         & (lats <= float(channel_ds["latitude"].max()))
+#         & (lons >= float(channel_ds["longitude"].min()))
+#         & (lons <= float(channel_ds["longitude"].max()))
+#     )
+
+#     if "time" in channel_ds.dims:
+#         t_vals = channel_ds["time"].values
+#         t_tol = np.median(np.diff(t_vals)) / 2 if len(t_vals) > 1 else np.timedelta64(12, "h")
+#         valid &= (
+#             (times >= pd.Timestamp(t_vals.min() - t_tol))
+#             & (times <= pd.Timestamp(t_vals.max() + t_tol))
+#         )
+
+#     if not valid.any():
+#         raise ValueError("No training records fall inside the dataset's time/space extent.")
+
+#     return times[valid], lats[valid], lons[valid]
+
+def _valid_records(channel_ds, csv_data, time_offset=None):
+    """... time_offset: how far the channel's time axis lags the samples
+    (chlorophyll: 12 weeks). Defaults to the offset stored in channel_ds.attrs."""
+    if time_offset is None:
+        time_offset = channel_ds.attrs.get("time_offset_days", 0)
+
+    df = pd.DataFrame.from_dict(csv_data, orient="index")
     times = pd.to_datetime(
         df["eventDate"].astype(str).str.split("/").str[0],
-        errors="coerce",
-        utc=True,
+        errors="coerce", utc=True,
     ).dt.tz_localize(None)
     lats = pd.to_numeric(df["decimalLatitude"], errors="coerce")
     lons = pd.to_numeric(df["decimalLongitude"], errors="coerce")
+
+    times = times - pd.Timedelta(days=time_offset)      # record time -> time to look up in THIS channel
 
     valid = (
         times.notna() & lats.notna() & lons.notna()
@@ -160,11 +197,10 @@ def _valid_records(channel_ds, csv_data):
 
     if "time" in channel_ds.dims:
         t_vals = channel_ds["time"].values
-        t_tol = np.median(np.diff(t_vals)) / 2 if len(t_vals) > 1 else np.timedelta64(12, "h")
-        valid &= (
-            (times >= pd.Timestamp(t_vals.min() - t_tol))
-            & (times <= pd.Timestamp(t_vals.max() + t_tol))
-        )
+        step = np.median(np.diff(t_vals)) if len(t_vals) > 1 else np.timedelta64(1, "D")
+        res = "D" if step >= np.timedelta64(1, "D") else "h"
+        day = times.dt.floor(res)
+        valid &= (day >= pd.Timestamp(t_vals.min())) & (day <= pd.Timestamp(t_vals.max()))
 
     if not valid.any():
         raise ValueError("No training records fall inside the dataset's time/space extent.")

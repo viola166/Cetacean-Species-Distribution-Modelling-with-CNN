@@ -7,13 +7,13 @@ from utils.dataCropper import nearest_date
 from data.prepareGridData import to_target_grid
 
 _GROUPS = {
-    "day": "time.dayofyear",
-    "month": "time.month",
-    "season": "time.season",   # DJF, MAM, JJA, SON
-    "year": "time.year",
+    "daily": "time.dayofyear",
+    "monthly": "time.month",
+    "seasonally": "time.season",   # DJF, MAM, JJA, SON
+    "yearly": "time.year",
 }
 
-def climatology(data, path, frequency="day"):
+def climatology(data, path, frequency="daily"):
     """Mean of `data` (Dataset or DataArray) grouped by day/month/season/year."""
     if frequency not in _GROUPS:
         raise ValueError(f"freq must be one of {sorted(_GROUPS)}, got {frequency!r}")
@@ -27,7 +27,7 @@ def climatology(data, path, frequency="day"):
 
 
 # user_trange must at least be 365days/1 year for this to work
-def get_sst_anomaly(data, spec, user_trange, full_trange, user_bbox, frequency="day", refresh=False, train_spec=None):
+def get_sst_anomaly(data, spec, user_trange, full_trange, user_bbox, refresh=False, train_spec=None, no_alternative=False, frequency="daily",):
     """Anomaly of `data` relative to its own climatology, returned for the user's range/bbox.
 
     `data` must span several years (the baseline); `user_trange` can be any sub-range.
@@ -49,7 +49,7 @@ def get_sst_anomaly(data, spec, user_trange, full_trange, user_bbox, frequency="
     else:
         clim = climatology(sst_data, clim_path, frequency)       # baseline from ALL of `data`
     
-    subset = nearest_date(sst_data, user_trange)
+    subset = nearest_date(sst_data, user_trange, no_alternative=no_alternative, frequency=frequency)
 
     min_lon, max_lon, min_lat, max_lat = user_bbox
     subset = subset.sel(longitude=slice(min_lon, max_lon),

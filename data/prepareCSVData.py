@@ -235,6 +235,7 @@ def build_samples(csv_data, split, channel_dss, species_list=SPECIES_LIST, time_
     for name in ["train", "val", "test"]:
         if not split.get(name):
             continue
+        print(name)
         out[name] = _build_split(csv_data, split[name], channel_dss, species_list, time_res)
 
     # leakage check: no (latitude, longitude, time) sample may appear in two splits

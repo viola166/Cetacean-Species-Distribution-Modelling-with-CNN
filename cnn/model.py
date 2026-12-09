@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 from scipy.stats import spearmanr
 
-N_EPOCHS = 30
+N_EPOCHS = 50
 
 # ---------------------------------------------------------------- 2. Architecture
 # class ConvBlock(nn.Module):

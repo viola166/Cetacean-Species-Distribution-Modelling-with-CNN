@@ -152,6 +152,7 @@ output/
 output_old/
 targets/
 runs/
+patches_output/
 
 .vscode/
 

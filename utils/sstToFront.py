@@ -150,7 +150,7 @@ def build_front_covariate_stack(xdata_final, ydata_final, field,
     return channels
 
 
-def get_front_channels(data, spec, user_bbox, wider_bbox, user_trange, refresh=False, channel=None):
+def get_front_channels(data, spec, user_bbox, wider_bbox, user_trange, refresh=False, channel=None, no_alternative=False):
     # final-product cache: stored in the same form it is returned (Dataset)
     path = subset_path(spec=spec, bbox=user_bbox, trange=user_trange, name="frontCh")
     if path.exists() and refresh is False:
@@ -167,7 +167,7 @@ def get_front_channels(data, spec, user_bbox, wider_bbox, user_trange, refresh=F
         latitude=slice(w_min_lat, w_max_lat),      # redundant if data is already the wider box
         longitude=slice(w_min_lon, w_max_lon),
     )
-    data = nearest_date(data, user_trange)
+    data = nearest_date(data, user_trange, no_alternative)
 
     if data.sizes["time"] == 0:
         raise ValueError(f"No data inside {user_trange}")
@@ -220,7 +220,7 @@ def get_front_channels(data, spec, user_bbox, wider_bbox, user_trange, refresh=F
     return out
 
 
-def get_front_frequency(data, spec, user_bbox, wider_bbox, user_trange, full_trange, window=30, smooth_sigma=1.0, refresh=False):
+def get_front_frequency(data, spec, user_bbox, wider_bbox, user_trange, full_trange, window=30, smooth_sigma=1.0, refresh=False, no_alternative=False):
     # final-product cache: stored in the same form it is returned (Dataset)
     path = subset_path(spec=spec, bbox=user_bbox, trange=user_trange, name="frontFreq")
     if path.exists() and refresh is False:

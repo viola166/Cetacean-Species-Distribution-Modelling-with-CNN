@@ -1,28 +1,18 @@
+from data.ForecastData import ForecastData
 from cnn.model import SpeciesCNN
-from data.prepareDataset import prepare_data, get_num_in_channels
-from data.OceanData import OceanData
 from pathlib import Path
-import json
-import xarray as xr
 
-# for testing purposes, only use fraction of the dataset
-grid_data_accessor = OceanData(kinds=["salinity", "eddy_kinetic_e", "sst_low", "geo_velocity", "chlorophyll", "sst_anomaly", "oxygen"], refresh = False)
-channel_dss = grid_data_accessor.fetch_data()
-for kind, ds in channel_dss.items():
-    print(kind)
-    for var in ds.data_vars:
-        print(f"  {var}: {ds[var].dims} {ds[var].shape}")
+day = "2026-10-21T00:00:00"
 
-data, loaders, pi = prepare_data(channel_dss=channel_dss)
-in_channels = get_num_in_channels(data)
+dir = "runs/run1/nnpu_split_0"
+map_dir = Path(dir, "maps")
+map_dir.mkdir(parents=True, exist_ok=True)
+map_file = map_dir / f"map_{day[:10]}.png"
 
-model = SpeciesCNN(in_channels=in_channels)
+model, meta = SpeciesCNN.load_run(run_dir=dir)
+pre = meta["preprocessing"]
+channel_order = pre["channel_order"]
 
-run_dir = Path("runs/nnpu_fold_0")
-run_dir.mkdir(parents=True, exist_ok=True)
+grid_data_accessor = ForecastData(kinds=channel_order, start_dt=day, end_dt=day, refresh=False)
+grid_data_accessor.visualize(model=model, save_path=map_file)
 
-model.train_sdm(loaders, pi, run_dir=run_dir)
-
-test_auc = model.evaluate_sdm(loaders["test"])          # evaluate once, after model selection
-with open(run_dir / "test_metrics.json", "w") as f:
-    json.dump(test_auc, f, indent=2)

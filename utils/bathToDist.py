@@ -16,7 +16,7 @@ def _to_xyz(lon, lat):
     ])
 
 
-def get_dist_to_coast(ds, user_trange, user_bbox, spec, refresh=False):
+def get_dist_to_coast(ds, user_trange, user_bbox, spec, refresh=False, no_alternative=False):
     """Distance (km) from every grid cell to the nearest land/ocean transition.
 
     Static field: user_trange is ignored.

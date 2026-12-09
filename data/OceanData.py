@@ -5,9 +5,11 @@ from dataclasses import dataclass, field
 import xarray as xr
 import requests
 from utils.sstToAnomaly import get_sst_anomaly
-from utils.dataCropper import widen_bbox, widen_trange, nearest_date
+from utils.dataCropper import widen_bbox, widen_trange, nearest_date, DataUnavailableError
 from utils.sstToFront import get_front_channels, get_front_frequency
 from utils.geoToEke import get_eke
+from utils.geoToSpeed import get_geo_speed
+from utils.windToSpeed import get_wind_speed
 from utils.caching import subset_path
 from utils.swathData import regrid_to_common_grid, get_catalog_url, get_data_url
 from utils.standardize import standardize_coords, standardize_longitude
@@ -15,6 +17,7 @@ from utils.bathToDist import get_dist_to_coast
 from data.prepareGridData import to_target_grid, make_target_grid
 import pandas as pd
 from datetime import date
+import warnings
 
 @dataclass(frozen=True)
 class DatasetSpec:
@@ -23,6 +26,7 @@ class DatasetSpec:
     location: str               # dataset_id or URL (or URL template)
     names: tuple                
     variables: tuple | None
+    frequency: str
     options: dict = field(default_factory=dict)   # source-specific extras
 
 
@@ -52,7 +56,7 @@ class DatasetSpec:
 #     return xr.concat(parts, dim="time")
 
 
-def load_cmems(spec, bbox, trange, refresh):
+def load_cmems(spec, bbox, trange, refresh, no_alternative):
     """Load a dataset from Copernicus Marine, crop to bbox and trange, cache to disk."""
     path = subset_path(spec=spec, bbox=bbox, trange=trange, name="raw")
     if path.exists() and refresh is False:
@@ -68,13 +72,18 @@ def load_cmems(spec, bbox, trange, refresh):
         # start_datetime=trange[0], end_datetime=trange[1],
     )
     if "time" in ds.dims:
-        ds = nearest_date(ds, trange)
+        try:
+            ds = nearest_date(ds, trange, no_alternative=no_alternative, frequency=spec.frequency)
+        except DataUnavailableError as e:
+            raise DataUnavailableError(
+                f"{spec.short_name} ({spec.location}): {e}"
+            ) from e
 
     if "depth" in ds.dims:
         ds = ds.isel(depth=0)
 
-    if spec.short_name == "wind":                           # wind data is hourly
-        ds = ds.resample(time="1D").mean(keep_attrs=True)
+    # if spec.short_name == "wind":                           # wind data is hourly
+    #     ds = ds.resample(time="1D").mean(keep_attrs=True)
     
     ds = ds.load() # actually download now, not lazily
     ds = standardize_coords(ds)  # ensure consistent lat/lon names and order
@@ -86,7 +95,7 @@ def load_cmems(spec, bbox, trange, refresh):
     return ds
 
 
-def load_opendap(spec, bbox, trange, refresh):
+def load_opendap(spec, bbox, trange, refresh, no_alternative):
     """Load a dataset from an OPeNDAP URL, crop to bbox and trange, cache to disk."""
     path = subset_path(spec=spec, bbox=bbox, trange=trange, name="raw")
     if path.exists() and refresh is False:
@@ -118,7 +127,12 @@ def load_opendap(spec, bbox, trange, refresh):
         latitude=slice(lat0, lat1)
     )
     if "time" in ds.dims:
-        ds = nearest_date(ds, trange, in_chunks=True)
+        try:
+            ds = nearest_date(ds, trange, in_chunks=True, no_alternative=no_alternative, frequency=spec.frequency)
+        except DataUnavailableError as e:
+            raise DataUnavailableError(
+                f"{spec.short_name} ({spec.location}): {e}"
+            ) from e
     # start, end = (pd.Timestamp(t).normalize() for t in trange)
     # today = pd.Timestamp.now(tz="UTC").tz_localize(None).normalize()
     # if "time" in ds.dims:                           # bathymetry has no time axis
@@ -141,7 +155,7 @@ def load_opendap(spec, bbox, trange, refresh):
     return subset
 
 
-def load_ifremer_sst(spec, bbox, trange, refresh):
+def load_ifremer_sst(spec, bbox, trange, refresh, no_alternative):
     """Load IFREMER SST swath data, regrid to a common grid, cache to disk."""
     start, end = (pd.Timestamp(t).normalize() for t in trange)
     today = pd.Timestamp.now(tz="UTC").tz_localize(None).normalize()
@@ -204,38 +218,81 @@ def load_ifremer_sst(spec, bbox, trange, refresh):
     return xr.concat(daily, dim="time").sortby("time")
 
 
-def load_any(spec, bbox, trange, refresh):
+def load_any(spec, bbox, trange, refresh, fallback=None):
     """Load a dataset from any source, crop to bbox and trange, cache to disk."""
     # (keep the user's requested ranges for cropping afterwards)
-    user_bbox, user_trange = bbox, trange
+    # user_bbox, user_trange = bbox, trange
 
-    # add time window for thermal front frequency + chlorophyll time offset
-    time_offset = spec.options.get("time_offset")
-    window = spec.options.get("window")
+    # # add time window for thermal front frequency + chlorophyll time offset
+    # time_offset = spec.options.get("time_offset")
+    # window = spec.options.get("window")
 
-    # override bbox and trange if REGISTRY options are broader
-    bbox = widen_bbox(bbox, spec.options.get("wide_bbox"))
-    trange = widen_trange(trange, spec.options.get("clim_period"), time_offset, window)
+    # # override bbox and trange if REGISTRY options are broader
+    # bbox = widen_bbox(bbox, spec.options.get("wide_bbox"))
+    # trange = widen_trange(trange, spec.options.get("clim_period"), time_offset, window)
 
-    ds = LOADERS[spec.source](spec, bbox, trange, refresh)
-    # apply any post-processing function (e.g. climatology, anomaly, EKE, thermal fronts)
+    # ds = LOADERS[spec.source](spec, bbox, trange, refresh)
+    specs = [spec]
+    if fallback is not None and fallback is not spec:
+        specs.append(fallback)
+        no_alternative = False
+    else:
+        no_alternative = True
+
+    for i, cand in enumerate(specs):
+        try:
+            return call_loaders_processors(cand, bbox, trange, refresh, no_alternative)
+        except DataUnavailableError as e:
+            if i == len(specs) - 1:
+                raise                      # fallback failed too
+            warnings.warn(f"{e}; trying {specs[i + 1].location}")
+
+    # # apply any post-processing function (e.g. climatology, anomaly, EKE, thermal fronts)
+    # fn_name = spec.options.get("function")
+    # if fn_name is not None:
+    #     if fn_name not in PROCESSORS:
+    #         raise KeyError(f"Unknown function {fn_name!r}. Available: {sorted(PROCESSORS)}")
+    #     kwargs = dict(spec.options.get("function_kwargs", {}))
+    #     kwargs["user_trange"] = user_trange
+    #     kwargs["user_bbox"] = user_bbox
+    #     kwargs["spec"] = spec
+    #     kwargs["refresh"] = refresh
+    #     if trange != user_trange:
+    #         kwargs["full_trange"] = trange
+    #     if bbox != user_bbox:
+    #         kwargs["wider_bbox"] = bbox
+    #     ds = PROCESSORS[fn_name](ds, **kwargs)
+
+    # print("got", spec.short_name)
+
+    # return ds
+
+def call_loaders_processors(spec, user_bbox, user_trange, refresh=False, no_alternative=False):
+    """Loader + processor for ONE spec (your current load_any body)."""
+    bbox = widen_bbox(user_bbox, spec.options.get("wide_bbox"))
+    trange = widen_trange(user_trange, spec.options.get("clim_period"),
+                          spec.options.get("time_offset"), spec.options.get("window"))
+    print(f"user trange: {user_trange}, wider trange: {trange}")
+
+    ds = LOADERS[spec.source](spec, bbox, trange, refresh, no_alternative)
+
     fn_name = spec.options.get("function")
     if fn_name is not None:
         if fn_name not in PROCESSORS:
             raise KeyError(f"Unknown function {fn_name!r}. Available: {sorted(PROCESSORS)}")
         kwargs = dict(spec.options.get("function_kwargs", {}))
-        kwargs["user_trange"] = user_trange
-        kwargs["user_bbox"] = user_bbox
-        kwargs["spec"] = spec
-        kwargs["refresh"] = refresh
+        kwargs.update(user_trange=user_trange, user_bbox=user_bbox, spec=spec, refresh=refresh, no_alternative=no_alternative)
         if trange != user_trange:
             kwargs["full_trange"] = trange
         if bbox != user_bbox:
             kwargs["wider_bbox"] = bbox
         ds = PROCESSORS[fn_name](ds, **kwargs)
 
-    print("got", spec.short_name)
+    offset = spec.options.get("time_offset")
+    if offset is not None:
+        ds.attrs["time_offset_days"] = float(offset)
 
+    print("got", spec.short_name)
     return ds
 
 
@@ -251,6 +308,8 @@ PROCESSORS = {
     "get_sst_anomaly": get_sst_anomaly,
     "get_front_frequency": get_front_frequency,
     "get_dist_to_coast": get_dist_to_coast,
+    "get_geo_speed": get_geo_speed,
+    "get_wind_speed": get_wind_speed,
 }
 
 
@@ -266,6 +325,7 @@ class OceanData:
             location="cmems_mod_glo_bgc_my_0.25deg_P1M-m",  # ONLY MONTHLY VARIABLE!!!
             names=("Sea Water pH Reported on Total Scale",),
             variables=("ph",),
+            frequency="monthly",
         ),
         "salinity": DatasetSpec(
             short_name="salinity",
@@ -273,6 +333,7 @@ class OceanData:
             location="cmems_mod_glo_phy_my_0.083deg_P1D-m",  # verify with cm.describe()
             names=("Sea Water Salinity",),
             variables=("so",),
+            frequency="daily",
         ),
         "sst_low": DatasetSpec(
             short_name="sst_low",
@@ -280,6 +341,7 @@ class OceanData:
             location="METOFFICE-GLO-SST-L4-REP-OBS-SST",
             names=("Foundation Sea Surface Temperature",),
             variables=("analysed_sst",),
+            frequency="daily",
         ),
         "geo_velocity": DatasetSpec(
             short_name="geo_velo",
@@ -292,6 +354,10 @@ class OceanData:
                 "Anomaly North-South Geostrophic Velocity"
             ),
             variables=("ugos", "vgos", "ugosa", "vgosa"),
+            frequency="daily",
+            options={
+                "function": "get_geo_speed",
+            },
         ),
         "chlorophyll": DatasetSpec(
             short_name="chl",
@@ -299,6 +365,7 @@ class OceanData:
             location="cmems_obs-oc_atl_bgc-plankton_my_l4-gapfree-multi-1km_P1D",
             names=("Mass Concentration of Chlorophyll-a in Sea Water",),
             variables=("CHL",),
+            frequency="daily",
             options={
                 "time_offset": 84,          # 12 weeks prior for primary production
             },
@@ -309,6 +376,7 @@ class OceanData:
             location="cmems_mod_glo_bgc_my_0.25deg_P1D-m",
             names=("Mole Concentration of Dissolved Molecular Oxygen in Sea Water",),
             variables=("o2",),
+            frequency="daily",
         ),
         "wind": DatasetSpec(
             short_name="wind",
@@ -316,6 +384,10 @@ class OceanData:
             location="cmems_obs-wind_glo_phy_my_l4_0.125deg_PT1H",
             names=("Sea Surface East-West Wind Speed", "Sea Surface North-South Wind Speed"),
             variables=("eastward_wind", "northward_wind"),
+            frequency="hourly",
+            options={
+                "function": "get_wind_speed",
+            },
         ),
         "bathymetry": DatasetSpec(
             short_name="bathymetry",
@@ -324,6 +396,7 @@ class OceanData:
                         "thredds/dodsC/bodc/gebco/global/gebco_2026/sub_ice_topography_bathymetry/netcdf/GEBCO_2026_sub_ice.nc",
             names=("Bathymetry",),
             variables=("elevation",),
+            frequency=None,
         ),
         "fsle": DatasetSpec(
             short_name="fsle",
@@ -332,6 +405,7 @@ class OceanData:
                     "thredds/dodsC/dataset-duacs-dt-global-allsat-madt-fsle",
             names=("FSLE",),
             variables=("fsle_max",),
+            frequency="daily",
         ),
         "sst_anomaly": DatasetSpec(
             short_name="sst_a",
@@ -339,12 +413,13 @@ class OceanData:
             location="METOFFICE-GLO-SST-L4-REP-OBS-SST",
             names=("Sea Surface Temperature Anomaly",),
             variables=("analysed_sst",),
+            frequency="daily",
             # define hyperparameters for climatological means here
             options={
                 "clim_period": ("1981-10-01T00:00:00", "2026-03-31T00:00:00"),
                 "function": "get_sst_anomaly", 
                 "function_kwargs": {
-                    "frequency": "day",
+                    "frequency": "daily",
                 }
             }
         ),
@@ -354,6 +429,7 @@ class OceanData:
             location="METOFFICE-GLO-SST-L4-REP-OBS-SST",
             names=("Distance to Thermal Fronts", "Density of Thermal Fronts", "Gradient of Thermal Fronts"),
             variables=("analysed_sst",),
+            frequency="daily",
             options={
                 "wide_bbox": (-27.5, -23.5, 35.8, 39.8),                       # necessary margin to compute CCA, always required (for standard bbox that is to small)
                 "function" : "get_front_channels",
@@ -368,6 +444,7 @@ class OceanData:
             location="METOFFICE-GLO-SST-L4-REP-OBS-SST",
             names=("Frequency of Thermal Fronts",),
             variables=("analysed_sst",),
+            frequency="daily",
             options={
                 "window": 30,                          # 30 days prior for average freq within a 30 day window
                 "wide_bbox": (-27.5, -23.5, 35.8, 39.8),
@@ -386,12 +463,13 @@ class OceanData:
                 "Eddy Kinetic Energy",
             ),
             variables=("ugos", "vgos"),
+            frequency="daily",
             # define hyperparameters for subset and climatological means here
             options={
                 "clim_period": ("1993-01-01T00:00:00", "2026-01-16T00:00:00"),
                 "function": "get_eke", 
                 "function_kwargs": {
-                    "frequency": "day", 
+                    "frequency": "daily", 
                 }
             }
         ),
@@ -401,6 +479,7 @@ class OceanData:
             location="https://tds0.ifremer.fr/thredds/catalog/",
             names=("Merged High-Resolution SST composite",),
             variables=None,
+            frequency=None,
         ),
         "dist_to_coast": DatasetSpec(
             short_name="d_coast",
@@ -409,6 +488,7 @@ class OceanData:
                         "thredds/dodsC/bodc/gebco/global/gebco_2026/sub_ice_topography_bathymetry/netcdf/GEBCO_2026_sub_ice.nc",
             names=("Distance to Coast",),
             variables=("elevation",),
+            frequency=None,
             options={
                 "function": "get_dist_to_coast",
             }
@@ -453,7 +533,8 @@ class OceanData:
         trange = (self.start_dt, self.end_dt)
         for kind, spec in self.specs.items():
             if kind not in self._ds:
-                self._ds[kind] = load_any(spec, bbox, trange, self.refresh)
+                fallback_spec = spec.options.get("train_spec")   # None if the spec has none
+                self._ds[kind] = load_any(spec, bbox, trange, self.refresh, fallback=fallback_spec)
         return self._ds
 
     def insert_data(self, kind, ds):

@@ -4,13 +4,13 @@ from utils.dataCropper import nearest_date
 from data.prepareGridData import to_target_grid
 
 _GROUPS = {
-    "day": "time.dayofyear",
-    "month": "time.month",
-    "season": "time.season",   # DJF, MAM, JJA, SON
-    "year": "time.year",
+    "daily": "time.dayofyear",
+    "monthly": "time.month",
+    "seasonally": "time.season",   # DJF, MAM, JJA, SON
+    "yearly": "time.year",
 }
 
-def climatology(data, path, frequency="day"):
+def climatology(data, path, frequency="daily"):
     """Mean of `data` grouped by day/month/season/year (pure function, no I/O)."""
     if frequency not in _GROUPS:
         raise ValueError(f"frequency must be one of {sorted(_GROUPS)}, got {frequency!r}")
@@ -22,16 +22,16 @@ def climatology(data, path, frequency="day"):
     clim.to_netcdf(path)
     return clim
 
-def anomaly(data, clim, frequency="day"):
+def anomaly(data, clim, frequency="daily"):
     """`data` minus a precomputed climatology of the same frequency."""
-    if frequency == "year":
-        raise ValueError("Anomalies need a repeating cycle: use 'day', 'month' or 'season'.")
+    if frequency == "yearly":
+        raise ValueError("Anomalies need a repeating cycle: use 'daily', 'monthly' or 'seasonally'.")
     out = data.groupby(_GROUPS[frequency]) - clim
     # drop the leftover group coordinate (dayofyear / month / season)
     return out.drop_vars(_GROUPS[frequency].split(".")[1], errors="ignore")
 
 
-def get_eke(data, spec, user_trange, full_trange, user_bbox, frequency="day", refresh = False, train_spec=None):
+def get_eke(data, spec, user_trange, full_trange, user_bbox, refresh = False, train_spec=None, no_alternative=False, frequency=None):
     """Eddy kinetic energy from velocity anomalies relative to the climatology.
 
     `data`: Dataset covering the full baseline period (fetched by load_any).
@@ -64,9 +64,8 @@ def get_eke(data, spec, user_trange, full_trange, user_bbox, frequency="day", re
         clim = climatology(geo_data, clim_path, frequency)
 
     # 3. crop time, then subtract the baseline
-    subset = nearest_date(geo_data, user_trange)
+    subset = nearest_date(geo_data, user_trange, no_alternative=no_alternative, frequency=frequency)
 
-    subset = geo_data.sel(time=slice(start_dt, end_dt))
     if subset.sizes["time"] == 0:
         raise ValueError(f"No data inside {user_trange}")
     anom = anomaly(subset, clim, frequency)

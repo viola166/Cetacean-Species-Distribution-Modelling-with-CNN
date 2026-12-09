@@ -31,25 +31,59 @@ def widen_trange(trange, wide, time_offset=None, window=None):
     return (t0.isoformat(), t1.isoformat())
 
 
-def nearest_date(ds, trange, in_chunks=False):
+def select_monthly(ds, start, end, no_alternative=True):
+    """Pick the monthly step(s) covering [start, end] and relabel to daily."""
+    month_start = start.to_period("M").start_time
+    month_end = end.to_period("M").end_time
+    sub = ds.sel(time=slice(month_start, month_end))
+
+    if sub.sizes["time"] == 0:                       # no stamp in the requested month(s)
+        t = ds.indexes["time"]
+        if not no_alternative:                       # fallback spec exists -> let it run
+            raise DataUnavailableError(
+                f"No monthly step for {month_start:%Y-%m}..{month_end:%Y-%m} "
+                f"(dataset covers {t.min():%Y-%m} to {t.max():%Y-%m})"
+            )
+        sub = ds                                     # no alternative: use the nearest month
+
+    days = pd.date_range(start, end, freq="D")
+    return sub.sel(time=days, method="nearest").assign_coords(time=days)
+
+
+def nearest_date(ds, trange, in_chunks=False, no_alternative=True, frequency=None):
     start_dt, end_dt = trange
     start, end = (pd.Timestamp(t).normalize() for t in trange)
-    today = pd.Timestamp.now(tz="UTC").tz_localize(None).normalize()
 
-    if start == end: #and start >= today:          # forecast request: nearest available step
+    if frequency == "monthly":
+        return select_monthly(ds, start, end, no_alternative)
+
+    if start == end:              # forecast request: nearest available step
+        ts = pd.Timestamp(start_dt)
         subset = ds.sel(time=[pd.Timestamp(start_dt)], method="nearest")
         gap = abs(pd.Timestamp(subset.time.values[0]) - pd.Timestamp(start_dt))
         print(f"Nearest step is {gap} from {start_dt}")
-        if gap > pd.Timedelta(days=5):           # don't silently use stale data
-            # raise ValueError(
-            #     f"Nearest step is {gap} from {start_dt}; "
-            #     f"data ends {ds.time.max().values}")
+
+        # check that the nearest step is within the dataset's time extent
+        # if not, raise an error that is caught in load_any and triggers a fallback to the next spec
+        t_index = ds.indexes["time"]                      # in memory, no data loaded
+        t_min, t_max = t_index.min().normalize(), t_index.max().normalize()
+        if not (t_min <= start <= t_max or no_alternative):
+            raise DataUnavailableError(
+                f"{start:%Y-%m-%d} is outside the dataset's time extent "
+                f"({t_min:%Y-%m-%d} to {t_max:%Y-%m-%d})"
+            )
+        
+        if gap > pd.Timedelta(days=5):                                      # don't silently use stale data
             subset = average_day(ds, start_dt)
-    elif in_chunks is False:
+    elif in_chunks is False:                                                # no forcast: just crop the time range (may be empty)
         subset = ds.sel(time=slice(start_dt, end_dt))
-    elif in_chunks is True:
+    elif in_chunks is True:                                                 # no forecast, but load in chunks to avoid memory issues (e.g. for climatology)
         subset = load_in_time_chunks(ds, trange)
+    if frequency == "hourly":                                               # for hourly data, average to daily (e.g. wind)
+        subset = subset.resample(time="1D").mean(keep_attrs=True)
+
     return subset
+
 
 def average_day(ds, day, doy_window=0, step=1):     # With pydap, xarray downloads everything between the first and last index and picks the rows afterwards
     target = pd.Timestamp(day)
@@ -101,3 +135,7 @@ def load_in_time_chunks(ds, trange, step=30):
         print(f"Loading time steps {i}-{min(i + step, n)} of {n}")
         parts.append(robust_load(ds.isel(time=slice(i, i + step))))
     return xr.concat(parts, dim="time")
+
+
+class DataUnavailableError(ValueError):
+    """Requested time is outside the dataset's extent."""
