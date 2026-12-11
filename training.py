@@ -8,7 +8,7 @@ import xarray as xr
 import pandas as pd
 import matplotlib
 import numpy as np
-matplotlib.use("QtAgg")
+# matplotlib.use("QtAgg")
 import matplotlib.pyplot as plt
 
 
@@ -75,7 +75,8 @@ for kind, ds in channel_dss.items():
 
 skew_eps=1e-3
 batch_size=64
-splits_processed = prepare_data(channel_dss=channel_dss, skew_eps=skew_eps, batch_size=batch_size, incl_mask_channels=True, cache_dir="output/preprocessed_masks", refresh=False)
+use_mask = True
+splits_processed = prepare_data(channel_dss=channel_dss, skew_eps=skew_eps, batch_size=batch_size, incl_mask_channels=use_mask, cache_dir="output/preprocessed_masks", refresh=False)
 # data, loaders, pi, transforms, n_stats
 
 names = channel_names_from(channel_dss)
@@ -110,7 +111,7 @@ for i, (data, loaders, pi, transforms, n_stats) in enumerate(splits_processed):
         "patch_size": NUMBER_OF_PIXELS_PER_PATCH,
         "chl_lead_weeks": 12,
         "channel_order": list(n_stats.keys()),      # variable names in the exact order make_patches stacks them
-        "use_mask": False,
+        "use_mask": use_mask,
         "skew_eps": skew_eps,
         "batch_size": batch_size,
     }
@@ -124,8 +125,6 @@ for i, (data, loaders, pi, transforms, n_stats) in enumerate(splits_processed):
     test_boyce = model.evaluate_boyce(loaders["test"])      # <-- new
     with open(run_dir / "test_boyce.json", "w") as f:
         json.dump(test_boyce, f, indent=2)
-
-print("folds seen:", n_folds)
 
 rows = []
 for p in sorted(Path("runs/run26").glob("nnpu_split_*/test_metrics.json")):
