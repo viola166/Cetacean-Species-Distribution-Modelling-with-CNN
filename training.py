@@ -65,7 +65,7 @@ def plot_sample_patches(ds, idx, names=None, species_names=None,
 # grid_data_accessor = OceanData(kinds=["ph", "salinity", "sst_low", "chlorophyll", "geo_velocity", "oxygen", "wind", "bathymetry", "dist_to_coast", "fsle", "sst_anomaly", "eddy_kinetic_e", "thermal_fronts", "thermal_front_freq"], refresh = False)
 kinds = ["ph","salinity", "sst_low", "geo_velocity", "chlorophyll", "oxygen", "wind", "bathymetry", "fsle", "sst_anomaly", "thermal_fronts", "thermal_front_freq", "eddy_kinetic_e", "dist_to_coast"]
 # kinds = ["chlorophyll"]
-grid_data_accessor = OceanData(kinds=kinds, start_dt="2017-04-15", end_dt="2017-04-20", refresh=False)
+grid_data_accessor = OceanData(kinds=kinds, refresh=False)
 channel_dss = grid_data_accessor.fetch_data()
 for kind, ds in channel_dss.items():
     print(kind)
@@ -75,7 +75,7 @@ for kind, ds in channel_dss.items():
 
 skew_eps=1e-3
 batch_size=64
-splits_processed = prepare_data(channel_dss=channel_dss, skew_eps=skew_eps, batch_size=batch_size)
+splits_processed = prepare_data(channel_dss=channel_dss, skew_eps=skew_eps, batch_size=batch_size, incl_mask_channels=True, cache_dir="output/preprocessed_masks", refresh=False)
 # data, loaders, pi, transforms, n_stats
 
 names = channel_names_from(channel_dss)
@@ -100,7 +100,7 @@ for i, (data, loaders, pi, transforms, n_stats) in enumerate(splits_processed):
 
     model = SpeciesCNN(in_channels=in_channels, head_hidden=0)
 
-    run_dir = Path(f"runs/run25/nnpu_split_{i}")
+    run_dir = Path(f"runs/run26/nnpu_split_{i}")
     run_dir.mkdir(parents=True, exist_ok=True)
 
     model.preproc = {
@@ -128,7 +128,7 @@ for i, (data, loaders, pi, transforms, n_stats) in enumerate(splits_processed):
 print("folds seen:", n_folds)
 
 rows = []
-for p in sorted(Path("runs/run25").glob("nnpu_split_*/test_metrics.json")):
+for p in sorted(Path("runs/run26").glob("nnpu_split_*/test_metrics.json")):
     m = json.load(open(p))
     m["split"] = p.parent.name
     rows.append(m)
